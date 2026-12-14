@@ -1,5 +1,6 @@
 import anthropic
-from llm.client import MODEL,ask
+
+from llm.client import MODEL, ask
 
 Q = " In two sentences, what is a context window?"
 
@@ -11,14 +12,12 @@ RUNS = {
     "system prompt": {"system": "Explain it to a ten year old"},
     "effort low": {"output_config": {"effort": "low"}},
     "effort high": {"output_config": {"effort": "high"}},
-    "temperature 0.2":{"extra_body":{"temperature":0.2}},
-
+    "temperature 0.2": {"extra_body": {"temperature": 0.2}},
 }
 
 
-
 for name, change in RUNS.items():
-    print(f"Run: {name:<17}", end="",flush=True)
+    print(f"Run: {name:<17}", end="", flush=True)
     try:
         ask(Q, **change)
     except anthropic.BadRequestError as exc:
@@ -30,4 +29,3 @@ for name, change in RUNS.items():
     else:
         print("Success")
     print("--------------------------------")
-

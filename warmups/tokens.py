@@ -11,9 +11,11 @@ SAMPLES = {
     "Prose": "Ada Lovelace works at Analytical. Her email is ada@example.com.",
 }
 
+
 def count(text: str) -> int:
     r = client.messages.count_tokens(model=MODEL, messages=[{"role": "user", "content": text}])
     return r.input_tokens
+
 
 overhead = count("a") - 1  # the message wrapper costs a few tokens too
 print("| sample | chars | tokens | chars/token |")
