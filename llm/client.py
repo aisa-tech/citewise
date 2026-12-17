@@ -49,6 +49,7 @@ def cost_usd(model: str, input_tokens: int, output_tokens: int) -> float | None:
 def call(
     purpose: str,
     *,
+    run_id: str | None = None,
     timeout: float | None = None,
     max_retries: int | None = None,
     **kwargs,
@@ -56,6 +57,7 @@ def call(
     """Make one Claude call, log it, and return the full Message.
 
     purpose: a short label for the log ("extract v3", "d11 step 1").
+    run_id: groups the calls of one task (e.g. one extraction with tool steps).
     timeout, max_retries: per-call overrides of the client defaults.
     kwargs: passed to messages.create (messages, max_tokens, system, tools, ...).
     Failed calls are logged too, then the error is raised again.
@@ -72,6 +74,7 @@ def call(
         _write(
             {
                 "purpose": purpose,
+                "run_id": run_id,
                 "model": kwargs["model"],
                 "error": type(exc).__name__,
                 "status_code": getattr(exc, "status_code", None),
@@ -82,16 +85,24 @@ def call(
         )
         raise
     response = raw.parse()
-    log_call(purpose, response, time.perf_counter() - start, settings, raw.retries_taken)
+    log_call(purpose, response, time.perf_counter() - start, settings, raw.retries_taken, run_id)
     return response
 
 
-def log_call(purpose, response, seconds: float, settings: dict, retries: int = 0) -> None:
+def log_call(
+    purpose,
+    response,
+    seconds: float,
+    settings: dict,
+    retries: int = 0,
+    run_id: str | None = None,
+) -> None:
     """Append one row per successful call to logs/calls.jsonl."""
     usage = response.usage
     _write(
         {
             "purpose": purpose,
+            "run_id": run_id,
             "model": response.model,
             "stop_reason": response.stop_reason,
             "input_tokens": usage.input_tokens,
@@ -100,6 +111,9 @@ def log_call(purpose, response, seconds: float, settings: dict, retries: int = 0
             "latency_s": round(seconds, 2),
             "retries": retries,
             "response": "".join(b.text for b in response.content if b.type == "text"),
+            "tool_calls": [  # what the model asked our code to run
+                {"name": b.name, "input": b.input} for b in response.content if b.type == "tool_use"
+            ],
             "settings": settings,  # what this request asked for, so a row explains itself
         }
     )
