@@ -8,7 +8,32 @@ six weeks it grows into one system:
 - **Tripwire**: the CI gate that blocks a pull request when quality regresses.
 
 So far (Weeks 1–2) it holds the LLM client in `llm/`: every call is logged to
-`logs/calls.jsonl` with model, stop reason, tokens, cost and latency.
+`logs/calls.jsonl` with model, stop reason, tokens, cost and latency. On top of
+it sits a contact extractor (`warmups/extract.py`): messy text in, a
+schema-validated record out, with two lookup tools.
+
+## Results
+
+### Contact extractor (Week 2)
+
+Field-level accuracy on 20 hand-labeled messy inputs (`eval/extract_cases.jsonl`),
+prompt v5, claude-haiku-5-5. n = 20; each input is scored on 5 fields.
+Comparison ignores case and surrounding spaces.
+
+| Field | Correct |
+|---|---|
+| name | 20/20 |
+| email | 20/20 |
+| phone | 20/20 |
+| company | 20/20 |
+| title | 20/20 |
+
+First run: name 19, email 18, phone 20, company 19, title 20. One miss was the
+comparison (email case), one was the tool (`find_person("Bob")` matched
+"Bob Stone"); both fixed. These inputs were used to fix those misses, so this
+is a regression check, not a measure on unseen text.
+
+Run it: `uv run python -m warmups.eval_extract` (about 1 minute, under $0.01).
 
 ## Run it
 

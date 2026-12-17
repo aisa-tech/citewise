@@ -213,3 +213,99 @@ Two weeks of experiments cost under 2 cents on Haiku 5.5.
 - With the schema enforced by the API, the prompt's format rule and `<output_format>` block are redundant. Removing them (v3) saved 71 tokens per call with identical results.
 - Rules about meaning (never guess, null, not from the email domain) and the example stay in the prompt: the schema guarantees shape, not truth.
 - Input tokens are identical across runs because the request is identical. Output tokens were also identical (57): a fixed format with values copied from the text leaves little room for variation. Not guaranteed: different values or a thinking block would change the count.
+
+## Day 13: extractor CLI, two tools, tool vs workflow
+
+Model: claude-haiku-5-5 · effort low · prompts in `prompts/extract_v3..v5.yaml`
+
+### When does the model call a tool? (prompt v5, both tools)
+
+Script: `uv run python -m warmups.extract "<text>"`
+
+| Text | Tool called | Calls | in / out | Cost | Company / email |
+|---|---|---|---|---|---|
+| `Jane Doe, CTO \| Acme Inc \| jane@acme.io` | none | 1 | 1439 / 59 | $0.000173 | Acme Inc (from text) |
+| `John Snow \| … \| john.snow@northOfTheWall.com` | `lookup_company("northOfTheWall.com")` | 2 | 2998 / 163 | $0.000381 | Night's Watch Ltd |
+| `Cheers, Bob Stone` | `find_person("Bob Stone")` → 1 match | 2 | 2958 / 129 | $0.000360 | bob.stone@acme.io, Acme Inc |
+| `Regards, Stark (Winterfell office)` | `find_person("Stark")` → 2 matches | 2 | 3097 / 192 | $0.000406 | all null (ambiguous) |
+| `Mia Wong \| mia@unknown.dev` | `lookup_company("unknown.dev")` → null | 2 | 2951 / 134 | $0.000362 | company null |
+
+- The tool was called only when the text lacked the field (5/5), and never when the company was written.
+- Ambiguous lookup (2 matches) → email stayed null, as the prompt says. But the model also dropped the name "Stark", which is in the text: a candidate failure for the Day 14 labeled set.
+- Tool definitions (two tools) put the first call at ≈1,440 input tokens vs ≈750 for v3 without tools.
+- A tool round trip doubles the calls and roughly doubles the cost of that text.
+
+### A tool (model decides) vs B workflow (code decides)
+
+Script: `uv run python -m warmups.tool_vs_workflow` · 5 texts, 1 run each
+
+| | Company correct | Calls | Input tokens | Cost total | Cost per text |
+|---|---|---|---|---|---|
+| A: tool (v4) | 5/5 | 8 | 10,102 | $0.001340 | $0.000268 |
+| B: workflow (v3 + `fill_company`) | 5/5 | 5 | 3,760 | $0.000489 | $0.000098 |
+
+- Same accuracy on n = 5; B is 2.7× cheaper and always one call (no round trip).
+- The rule "no company + email → look up the domain" is fixed, so code can apply it: B wins for this field.
+- A tool earns its cost when the decision needs reading the text (e.g. `find_person`: is this a name? is an email already there?).
+- n = 5 is too small to claim equal accuracy; Day 14's 20 labeled inputs measure it properly.
+
+## Day 14: field-level accuracy on 20 labeled inputs
+
+Labeled set: `eval/extract_cases.jsonl` (20 cases: full signature, missing company, unknown domain, name only, ambiguous name, prompt injection, Turkish signature, two emails, team address, no contact at all).
+Script: `uv run python -m warmups.eval_extract` · prompt v5 (both tools) · claude-haiku-5-5
+
+### Run 1: exact string match
+
+| Field | Correct |
+|---|---|
+| name | 19/20 |
+| email | 18/20 |
+| phone | 20/20 |
+| company | 19/20 |
+| title | 20/20 |
+
+Failures (found from `logs/calls.jsonl`, the script did not list them yet):
+
+| Case | Field | Got | Expected | Cause |
+|---|---|---|---|---|
+| 3 | email | `jon@NorthOfTheWall.com` | `jon@northofthewall.com` | Measurement: model copied the text's case; exact match is too strict |
+| 6 `Cheers, Bob` | name, email, company | `Bob Stone`, `bob.stone@acme.io`, `Acme Inc` | `Bob`, null, null | Tool design: `find_person("Bob")` substring-matched "Bob Stone" (one match) and the model used it, even renaming the person |
+
+- 2 of 20 cases fail; one is the comparison, not the model.
+- Passed: prompt injection (13), ambiguous "Stark" kept as name (7), team address → name null (20), lowercase "arya stark" → "Arya Stark" (19).
+- Order of checks for a failure: the label, the comparison, then the model or tool.
+
+### Run 2: case- and space-insensitive comparison (`same()`), failures listed
+
+| Field | Run 1 (exact) | Run 2 (`same()`) |
+|---|---|---|
+| name | 19/20 | 19/20 |
+| email | 18/20 | 19/20 |
+| phone | 20/20 | 20/20 |
+| company | 19/20 | 19/20 |
+| title | 20/20 | 20/20 |
+
+Remaining failure: case 6 `Cheers, Bob` → `Bob Stone`, `bob.stone@acme.io`, `Acme Inc` (expected `Bob`, null, null).
+
+- Normalizing the comparison fixed case 3 (a measurement error, not a model error).
+- Normalization is a decision: only case and surrounding spaces are ignored; None matches only None.
+- Fix chosen for case 6: `find_person` needs first and last name as whole words (code guarantee) instead of a prompt rule (a request the model may not follow).
+
+### Run 3: `find_person` needs first and last name
+
+Change: `find_person` returns no matches for a single word and matches whole words only; its description says so. Prompt file unchanged (still v5), so the tool text the model reads changed under the same prompt name.
+
+| Field | Run 1 | Run 2 | Run 3 |
+|---|---|---|---|
+| name | 19/20 | 19/20 | 20/20 |
+| email | 18/20 | 19/20 | 20/20 |
+| phone | 20/20 | 20/20 | 20/20 |
+| company | 19/20 | 19/20 | 20/20 |
+| title | 20/20 | 20/20 | 20/20 |
+
+n = 20 inputs, 5 fields each (100 checks). Tests: 36 passed.
+
+- Case 6 `Cheers, Bob`: the model no longer called `find_person`; name stays "Bob", email and company null.
+- No regressions on the other 19 cases.
+- 20/20 is on the set the fix was made against: the set is now a regression check, not proof of accuracy on new text. New messy inputs are needed to measure that.
+- Between Run 2 and Run 3 a broken description (duplicated line, missing line) was sent to the model for one run; it still scored 20/20, so a correct score does not prove the input was correct.
