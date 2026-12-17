@@ -25,6 +25,7 @@ Script: `uv run python -m warmups.experiment`
 - effort low vs high: no real difference on an easy question.
 - temperature is rejected (400) on this model.
 
+
 ## Conversation: the API is stateless
 
 Script: `uv run python -m warmups.conversation`
@@ -78,3 +79,117 @@ v2 = v1 + one rule: "Do not derive the company from the email domain. If no comp
   difference can be chance.
 - Decision: keep v2. It costs +25 input tokens per call and states the intended
   behavior explicitly. The real test is Day 14's 20 labeled inputs.
+
+## Day 9: prefill, "think step by step" and effort
+
+Script: `uv run python -m warmups.reasoning` · `thinking={"type": "adaptive", "display": "summarized"}` · max_tokens=4000
+
+Question: "Ali is twice as old as Ayse was when Ali was as old as Ayse is now. Ayse is 24. How old is Ali?" (correct: 32)
+
+**Prefill** (`{"role": "assistant", "content": "{"}` as the last message): `400 This model does not support assistant message prefill.`
+
+Two runs per condition (run A / run B):
+
+| Condition | out tokens | thinking chars | text chars | Answer |
+|---|---|---|---|---|
+| plain, effort low | 306 / 353 | 0 / 0 | 628 / 742 | 32 / 32 |
+| step-by-step, effort low | 438 / 410 | 298 / 344 | 458 / 437 | 32 / 32 |
+| plain, effort high | 404 / 388 | 309 / 368 | 377 / 357 | 32 / 32 |
+| step-by-step, effort high | 404 / 414 | 331 / 422 | 410 / 398 | 32 / 32 |
+
+### What I learned
+- Prefill is gone on Haiku 5.5; format is controlled by the system prompt or structured outputs.
+- All 8 answers were correct. On this question neither effort nor "think step by step" changed accuracy.
+- At effort low with a plain prompt the model used no thinking block but reasoned in the visible answer (the longest text: 628–742 chars).
+- "Think step by step" at low effort added a thinking block and 57–132 output tokens; at high effort it changed almost nothing (≈ +0–26 tokens). On a reasoning model it is mostly redundant.
+- Raising effort moved the reasoning from the answer into the thinking block: text shrank (≈ 700 → 370 chars) while total output stayed similar. The user sees a cleaner answer; the bill barely changes.
+- Limit: one question that the model solves at every setting. Effort should be compared on harder tasks and more inputs.
+
+## Day 10: structured outputs
+
+Script: `uv run python -m warmups.extract` · `client.messages.parse(..., output_format=Contact)` · max_tokens=500
+
+Input: `"Thanks!\n--\nJohn Snow | Senior Data Scientist | john.snow@northOfTheWall.com"` (no phone, no company name)
+
+| Setup | in tokens | out tokens | Runs | Result |
+|---|---|---|---|---|
+| Day 8: v2 prompt, JSON asked for in the prompt | ≈ 321 | 57–64 | — | JSON text, parsed by hand |
+| v2 prompt + `Contact` schema | 812 | 57 | 4 | `Contact` object, `phone=None`, `company=None` |
+| v3 prompt (format rule and `<output_format>` removed) + schema | 741 | 57 | 4 | Same `Contact` every run |
+| v3 YAML, effort `low`, via `call()` + `output_config.format`, 3 different inputs | 739–768 | 32–59 | 3 | All fields correct; missing fields `null` |
+
+## Day 11: one tool, one round trip by hand
+
+Script: `uv run python -m warmups.one_tool "<text>"` · tool `lookup_company(domain)` over `data/companies.csv` (3 rows) · `strict: true`
+
+| Input | Call 1 stop_reason | Tool call | Our code returned | Call 2 | Final answer |
+|---|---|---|---|---|---|
+| A: John Snow, email only (`northOfTheWall.com`) | `tool_use` (484 in / 111 out) | `lookup_company("northOfTheWall.com")` | `"Night's Watch Ltd"` | 617 in / 37 out | Night's Watch Ltd |
+| B: Jane Doe, "Acme Inc" written | `end_turn` (483 in / 96 out) | none | — | — | Acme Inc, from the text |
+| C: Bob, unknown domain | `tool_use` (476 in / 90 out) | `lookup_company("unknown-startup.dev")` | `None` | 577 in / 104 out | "Not in our list, can't tell"; no guess |
+
+### What I learned
+- The model never runs the tool; it returns a `tool_use` request and our code runs it.
+- The tool was called only when the text lacked a company name (A, C) and not otherwise (B): the description's "use it only when…" sentence steered it.
+- An unknown domain returned `None` and the model said so instead of inventing a company.
+- Call 2 is larger than call 1 (+101 to +133 input tokens): it re-sends the question, the assistant's thinking + `tool_use` blocks, and the `tool_result`.
+- The model sent `northOfTheWall.com` with capitals; `lookup_company` lowercases before comparing.
+- A tool round trip = 2 API calls, so roughly 2× the cost and latency of a plain answer.
+
+### What a tool definition costs
+
+`client.messages.count_tokens` on the same first message, with and without `tools=TOOLS`:
+
+| Request | Input tokens |
+|---|---|
+| Question + text, no tools | 45 |
+| Same + `lookup_company` definition | 474 |
+| Difference | **+429** per call |
+
+Tool definitions are sent to the model as prompt text and billed on every call that includes them.
+
+### Why the model called (or didn't call) the tool
+
+Same script with `thinking={"type": "adaptive", "display": "summarized"}`:
+
+| Input | stop_reason | Thinking summary |
+|---|---|---|
+| John, email only | `tool_use` | "the text only gives me his email address. I'll look up the company using the northOfTheWall.com domain." |
+| Jane, "Acme Inc" written | `end_turn` | "the tool is only for cases where there's an email but no company name. That condition isn't met here" |
+
+- Jane's thinking repeats the description's "only when … no company name" condition almost word for word: the description drove the decision.
+- `if r1.stop_reason != "tool_use"` in our code only reads a decision the model already made.
+
+## Day 12: calls that survive
+
+Script: `uv run python -m warmups.survive` · client defaults: `timeout=60 s`, `max_retries=3`
+
+| Case | Wall time | Outcome | Log row |
+|---|---|---|---|
+| normal | 0.82 s | 20 in / 50 out, $0.000027 | `retries: 0`, `cost_usd: 2.7e-05` |
+| `temperature=0.2` (400) | 0.17 s | `BadRequestError 400: temperature: Extra inputs are not permitted` | `error: BadRequestError`, `status_code: 400` |
+| `timeout=0.2 s`, `max_retries=2` | 2.01 s | `APITimeoutError` after all retries | `error: APITimeoutError`, `status_code: null` |
+
+### What I learned
+- The 400 failed in 0.17 s with no retry: a bad request fails the same way every time.
+- The timeout case made 3 attempts (1 + 2 retries): 3 × 0.2 s of waiting plus backoff of ≈ 0.5 s and ≈ 1 s (with jitter) ≈ 2 s.
+- With `timeout × (retries + 1)` plus backoff, the worst-case wait of one call is much longer than its timeout. Defaults here: 60 s × 4 attempts + backoff ≈ 4 min.
+- Failed calls now appear in the log; before Day 12 a 400 left no row.
+- A plain one-sentence answer on Haiku 5.5 costs ≈ $0.00003.
+
+### Spend so far (from `logs/calls.jsonl`)
+
+| | Value |
+|---|---|
+| Rows in the log | 158 (28 in the Day 12 format with `purpose`, `cost_usd`) |
+| Estimated spend, all rows (Haiku 5.5 prices) | ≈ $0.016 |
+| Errors logged since Day 12 | 3 `BadRequestError`, 2 `APITimeoutError` |
+| Cost by purpose (Day 12-format rows) | d11 $0.00126 · "what…" $0.00039 · extract $0.00030 · d13 $0.00030 · d12 $0.00005 |
+
+Two weeks of experiments cost under 2 cents on Haiku 5.5.
+
+### What I learned
+- The schema adds ≈ 490 input tokens per call: the SDK turns `Contact` into a JSON schema and the API adds it to the prompt. Billed, not visible.
+- With the schema enforced by the API, the prompt's format rule and `<output_format>` block are redundant. Removing them (v3) saved 71 tokens per call with identical results.
+- Rules about meaning (never guess, null, not from the email domain) and the example stay in the prompt: the schema guarantees shape, not truth.
+- Input tokens are identical across runs because the request is identical. Output tokens were also identical (57): a fixed format with values copied from the text leaves little room for variation. Not guaranteed: different values or a thinking block would change the count.

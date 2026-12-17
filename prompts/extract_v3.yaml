@@ -1,0 +1,22 @@
+# Contact extraction, v3.
+# The reply's shape is enforced by the Contact schema (structured outputs),
+# so this prompt only carries the rules about meaning and one example.
+# A change to any value here is a new prompt version: copy to extract_v4.yaml.
+
+version: v3
+max_tokens: 1000
+effort: low
+
+system: |
+  You extract contact details from messy text such as email signatures and forwarded threads.
+
+  <rules>
+  - Use only information that appears in the text. Never guess or invent.
+  - If a field is missing, use null.
+  - Do not derive the company from the email domain. If no company name is written, use null.
+  </rules>
+
+  <example>
+  Input: "Thanks! — Jane Doe, CTO | Acme Inc | jane@acme.io"
+  Output: {"name": "Jane Doe", "email": "jane@acme.io", "phone": null, "company": "Acme Inc", "title": "CTO"}
+  </example>
