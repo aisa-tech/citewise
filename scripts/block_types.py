@@ -1,16 +1,14 @@
 """Chapter 00 checkpoint: see why you read blocks by type, never by position.
 
 Run from the repo root:  uv run python -m scripts.block_types
-Makes one real call (needs ANTHROPIC_API_KEY).
+Makes one real call (needs ANTHROPIC_API_KEY). It goes through call(), so it is logged.
 """
 
-import anthropic
-
-from llm.client import MODEL
+from llm.client import call
 from llm.text import claude_text
 
-resp = anthropic.Anthropic().messages.create(
-    model=MODEL,
+resp = call(
+    "block types",
     max_tokens=2048,
     messages=[{"role": "user", "content": "Name three prime numbers."}],
 )

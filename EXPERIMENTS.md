@@ -25,6 +25,26 @@ Script: `uv run python -m warmups.experiment`
 - effort low vs high: no real difference on an easy question.
 - temperature is rejected (400) on this model.
 
+### Rerun after the v0.1 review (ask() now uses claude_text())
+
+Same script, same question, 2026-12-16. The script now states the expected
+outcome of each run and flags anything else.
+
+| Run | stop_reason | in | out | outcome |
+|---|---|---|---|---|
+| baseline | end_turn | 20 | 79 | answer (expected) |
+| baseline again | end_turn | 20 | 87 | answer (expected) |
+| max_tokens 40 | max_tokens | 20 | 40 | `NoText("max_tokens")` (expected) |
+| max_tokens 2000 | end_turn | 20 | 96 | answer (expected) |
+| system prompt | end_turn | 31 | 254 | answer (expected) |
+| effort low | end_turn | 20 | 75 | answer (expected) |
+| effort high | end_turn | 20 | 80 | answer (expected) |
+| temperature 0.2 | — | — | — | 400 (expected) |
+
+- 8 runs, 0 unexpected. Before the fix the 40-token run was reported as
+  "Success" with an empty answer.
+- The cut-off call is still logged (row written before `NoText` is raised).
+- Run-to-run variation again: baseline 79 vs 87, max_tokens 2000 → 96.
 
 ## Conversation: the API is stateless
 

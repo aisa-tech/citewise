@@ -13,6 +13,8 @@ from pathlib import Path
 import anthropic
 from dotenv import load_dotenv
 
+from llm.text import claude_text
+
 load_dotenv()
 
 MODEL = os.getenv("LLM_MODEL", "claude-haiku-5-5")
@@ -118,7 +120,11 @@ def _print_usage(response) -> None:
 
 
 def ask(prompt: str, max_tokens: int = 400, **options) -> str:
-    """Warm-up helper: one user message in, the reply's text out ("" if none)."""
+    """Warm-up helper: one user message in, the reply's text out.
+
+    Raises llm.text.NoText if the reply was cut off (max_tokens), refused or
+    empty. The call is already logged by then, so the row still shows why.
+    """
     response = call(
         prompt,
         max_tokens=max_tokens,
@@ -126,11 +132,14 @@ def ask(prompt: str, max_tokens: int = 400, **options) -> str:
         **options,
     )
     _print_usage(response)
-    return "".join(b.text for b in response.content if b.type == "text")
+    return claude_text(response)
 
 
 def chat(messages: list[dict], max_tokens: int = 400, **options) -> str:
-    """Warm-up helper: send a whole conversation, oldest message first."""
+    """Warm-up helper: send a whole conversation, oldest message first.
+
+    Raises llm.text.NoText like ask().
+    """
     response = call(messages, max_tokens=max_tokens, messages=messages, **options)
     _print_usage(response)
-    return "".join(b.text for b in response.content if b.type == "text")
+    return claude_text(response)

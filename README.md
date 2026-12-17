@@ -1,41 +1,42 @@
-# Sourcebook starter
+# Citewise
 
-The starting repo for the capstone in the [PixioLab AI Mentor](https://pixiolab.com)
-45-day path. Over six weeks it grows into one system:
+My capstone for the [PixioLab AI Mentor](https://pixiolab.com) 45-day path. Over
+six weeks it grows into one system:
 
 - **Sourcebook**: hybrid-search RAG with citations and permission-aware retrieval.
 - **Groundtruth**: the eval harness that measures its retrieval.
 - **Tripwire**: the CI gate that blocks a pull request when quality regresses.
 
-This template gives you the plumbing (project config, lint, tests, CI, a
-pre-check script) and none of the build. Every folder that matters is empty
-until the day that fills it.
+So far (Weeks 1–2) it holds the LLM client in `llm/`: every call is logged to
+`logs/calls.jsonl` with model, stop reason, tokens, cost and latency.
 
-## Start here (Day 1)
+## Run it
 
-1. **Create your repo.** On this page, click **Use this template → Create a new
-   repository**. Make it **public**: the checks on pixiolab.com read public repos
-   only. `sourcebook` is a good name.
-2. **Clone and install.** You need Python 3.11+ and [uv](https://docs.astral.sh/uv/).
+You need Python 3.11+ and [uv](https://docs.astral.sh/uv/).
 
-   ```bash
-   git clone https://github.com/YOUR-NAME/sourcebook.git
-   cd sourcebook
-   uv sync
-   ```
+```bash
+git clone https://github.com/aisa-tech/citewise.git
+cd citewise
+uv sync
+cp .env.example .env        # then paste your Anthropic API key into .env
+uv run python -m warmups.hello_llm
+```
 
-   `uv sync` creates `.venv/` and `uv.lock`. Commit `uv.lock`, so a fresh clone
-   installs the same versions.
-3. **Add your key.** Run `cp .env.example .env` and paste in an API key made
-   just for this project. `.env` is git-ignored: check that `git status` never
-   lists it. If a key ever reaches GitHub, revoke it in your provider's console,
-   because deleting the file leaves it in the history.
-4. **Check the scaffold.** `uv run pytest -q` and `uv run ruff check .` both
-   pass on a fresh clone, with no key and no network.
-5. **Follow [Day 1 on pixiolab.com](https://pixiolab.com/path/d01).** The template
-   has done `uv init`, `uv add anthropic pydantic`, `.gitignore`, `.env.example`
-   and the `LEARNING.md` headings for you. You still set a spend limit, then
-   commit and push `uv.lock`.
+Instead of `.env` you can set the key in the terminal:
+`export ANTHROPIC_API_KEY=...`. `LLM_MODEL` picks the model (default
+`claude-haiku-5-5`).
+
+`hello_llm` asks one question four ways. Expect two answers, one
+`No answer: the reply was max_tokens` (the 40-token run is cut off on purpose)
+and one `Bad request (400)` (this model rejects `temperature`). Each call adds a
+row to `logs/calls.jsonl`.
+
+Tests and lint run offline, with no key:
+
+```bash
+uv run pytest -q
+uv run ruff check .
+```
 
 ## The rule
 

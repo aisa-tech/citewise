@@ -8,14 +8,15 @@ import httpx2
 import pytest
 
 from llm import client as llm
+from llm.text import NoText
 
 
-def fake_message():
+def fake_message(stop_reason="end_turn", text="hi"):
     return SimpleNamespace(
         model="claude-haiku-5-5",
-        stop_reason="end_turn",
+        stop_reason=stop_reason,
         usage=SimpleNamespace(input_tokens=1_000, output_tokens=200),
-        content=[SimpleNamespace(type="text", text="hi")],
+        content=[SimpleNamespace(type="text", text=text)] if text else [],
     )
 
 
@@ -68,3 +69,22 @@ def test_failed_call_is_logged_and_raised(log_file, monkeypatch):
     row = json.loads(log_file.read_text())
     assert row["error"] == "APITimeoutError"
     assert row["status_code"] is None
+
+
+def test_ask_returns_the_text(log_file, monkeypatch):
+    raw = SimpleNamespace(parse=fake_message, retries_taken=0)
+    use_fake_api(monkeypatch, lambda **kw: raw)
+
+    assert llm.ask("x") == "hi"
+
+
+def test_ask_raises_on_cut_off_reply_but_still_logs_it(log_file, monkeypatch):
+    # max_tokens=40 case: thinking used the budget, no text came back
+    raw = SimpleNamespace(parse=lambda: fake_message("max_tokens", text=""), retries_taken=0)
+    use_fake_api(monkeypatch, lambda **kw: raw)
+
+    with pytest.raises(NoText, match="max_tokens"):
+        llm.ask("x", max_tokens=40)
+
+    row = json.loads(log_file.read_text())
+    assert row["stop_reason"] == "max_tokens"
