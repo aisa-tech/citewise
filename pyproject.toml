@@ -25,7 +25,8 @@ package = false
 [tool.ruff]
 line-length = 100
 # The Week 6 notebook in ml-basics/ is exploratory; lint the code you ship.
-extend-exclude = ["*.ipynb"]
+# data/corpus/ is third-party documentation kept unchanged.
+extend-exclude = ["*.ipynb", "data/corpus"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP"]
