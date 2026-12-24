@@ -309,3 +309,60 @@ n = 20 inputs, 5 fields each (100 checks). Tests: 36 passed.
 - No regressions on the other 19 cases.
 - 20/20 is on the set the fix was made against: the set is now a regression check, not proof of accuracy on new text. New messy inputs are needed to measure that.
 - Between Run 2 and Run 3 a broken description (duplicated line, missing line) was sent to the model for one run; it still scored 20/20, so a correct score does not prove the input was correct.
+
+## Day 15: closed book vs open book
+
+Question (fixed in `QUESTION`): "Which Kubernetes version made the PodReadyToStartContainers condition stable?"
+Script: `uv run python -m warmups.open_book [pages…]` · claude-haiku-5-5 · `max_tokens` 1500
+
+### Closed book (no pages, no system prompt), 3 runs
+
+| Run | Answer | in | out | Cost |
+|---|---|---|---|---|
+| 1 | v1.32, with a history (alpha `PodHasNetwork` v1.25, renamed, beta v1.29, GA v1.32) | 35 | 377 | $0.000192 |
+| 2 | v1.32 (alpha v1.25, beta v1.29) | 35 | 288 | $0.000148 |
+| 3 | v1.32 | 35 | 283 | $0.000145 |
+
+- 35 input tokens: the question only, so every word of the answer came from the weights.
+- Three runs agree (the lesson's runs gave 1.32, 1.34, 1.32), output length differs every time, and the tone is confident with no hedge. Agreement shows what the model tends to say, not what is true.
+
+### Open book: the right page, 4-rule system prompt
+
+`… open_book data/corpus/k8s/concepts/workloads/pods/pod-lifecycle.md`
+
+| Run | Prompt | in | out | Cost | Answer |
+|---|---|---|---|---|---|
+| closed (avg of 3) | question only | 35 | ~316 | ~$0.000162 | v1.32 (wrong) |
+| open, `pod-lifecycle.md` | 47,282 characters | 16,953 | 179 | $0.001785 | v1.37, quotes the marker, `[1]` (right) |
+
+- Ground truth: `pod-lifecycle.md` line 695, under "Pod readiness to start containers": `feature-state for_k8s_version="v1.37" state="stable"`. Line 637 (v1.14) is a different section; a number means something only with its heading.
+- Same model, same question: only the prompt changed.
+- Input tokens ×484, cost ×11: closed-book cost was 98% output; open-book cost is 95% input. Output fell (179 vs ~316): the answer was on the page.
+- 47,282 / 16,953 = 2.79 characters per token (not 4).
+- One useful line cost ~17K tokens: the reason to send chunks, not pages.
+
+### Open book: right subject, answer not on the page
+
+`… open_book data/corpus/k8s/concepts/workloads/pods/pod-condition.md`
+
+| Prompt | in | out | Cost | Answer |
+|---|---|---|---|---|
+| 15,359 characters | 5,734 | 163 | $0.000655 | "I don't know." Cites [1] for the feature gate name; says the page gives no version |
+
+- The model did not fall back on memory (v1.32): rule 4 gave it a way out.
+- Why no version: line 107 is a Hugo template tag, `{{< feature-state feature_gate_name="PodReadyToStartContainersCondition" >}}`. The website fills the version at build time from the feature-gate page in `reference/` (not in our corpus); the raw file never has it.
+- The answer follows the page. When an answer is poor, check what was retrieved first.
+
+### Why not load it all?
+
+| Prompt | Pages | Characters | in (tokens) | Cost | Latency | Answer |
+|---|---|---|---|---|---|---|
+| `pod-lifecycle.md` | 1 | 47,282 | 16,953 | $0.0018 | 1.56 s | v1.37 [1] |
+| `pods/*.md` | 17 | 245,763 | 88,775 | $0.0090 | 2.65 s | v1.37, no citation |
+| whole corpus | 489 | 5,012,487 | 1,878,747 (API count) | — | 4.51 s to reject | 400 `prompt is too long: 1878747 tokens > 1000000 maximum` |
+
+- 17 pages: right answer but no `[n]`, though rule 3 asks for one; with one page it cited. A rule is a request; Day 19 checks citations in code.
+- Whole corpus: a hard cap, refused, not trimmed; 400 is not retried. The failed call is in `logs/calls.jsonl` (error rows since Day 12), so the token count was readable even though the traceback was cut off.
+- 5,012,487 / 1,878,747 = 2.67 characters per token. Divide-by-four estimate: 1.25 M (a third too low); 2.8 estimate: 1.8 M.
+- If it fit (input above 100K at $0.50/M): $0.94 per question, $940 per 1,000 questions; RAG with ~4,000 tokens at $0.10/M: $0.0004 and $0.40 (~2,300×). At the lesson's $2/M: $3.76 vs $0.008.
+- One run each: read as a direction, not a benchmark.
