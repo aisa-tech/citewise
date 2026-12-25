@@ -51,7 +51,23 @@ in that group may retrieve them; everyone else sees the rest.
 | `tasks/tls/` | 5 |
 
 The group is assigned by folder at ingest time (Week 3); the Markdown files
-are not edited.
+are not edited. `tasks/tls/_index.md` has no body, so 43 of the 44 documents
+produce chunks.
+
+## Building the index
+
+```bash
+uv run python -m sourcebook.chunk   # data/index/chunks.jsonl
+uv run python -m sourcebook.embed   # data/index/vectors.npy (row i = line i)
+```
+
+`data/index/` is gitignored; run both commands, in this order, after any
+change to the corpus, the parser or the chunker.
+
+**Refreshing the corpus.** The site fills `{{< skew currentVersion >}}` from
+`params.version` in its `hugo.toml`. At the pinned commit that is `v1.38`, kept
+as `K8S_VERSION` in `sourcebook/parse.py`. When you move to a newer commit,
+update that constant too.
 
 ## Ten questions the corpus answers
 

@@ -366,3 +366,99 @@ Script: `uv run python -m warmups.open_book [pages…]` · claude-haiku-5-5 · `
 - 5,012,487 / 1,878,747 = 2.67 characters per token. Divide-by-four estimate: 1.25 M (a third too low); 2.8 estimate: 1.8 M.
 - If it fit (input above 100K at $0.50/M): $0.94 per question, $940 per 1,000 questions; RAG with ~4,000 tokens at $0.10/M: $0.0004 and $0.40 (~2,300×). At the lesson's $2/M: $3.76 vs $0.008.
 - One run each: read as a direction, not a benchmark.
+
+## Day 16 · Parse, chunk, embed
+
+### Parser v1: grep for a known fact
+
+| Check on `pod-lifecycle.md` | Raw file | Parsed v1 |
+|---|---|---|
+| `grep "1.37"` | line 695 (feature-state tag) | 0 lines |
+| line 24 | `If a {{< glossary_tooltip term_id="node" >}} dies` | `If a  dies` |
+
+- 41 template tags on this page; corpus-wide: glossary_tooltip 903, feature-state 397.
+- v1 deletes every tag, so both the version and the word "node" are gone, silently.
+
+### Parser v2: tags become words
+
+| Check on `pod-lifecycle.md` | Parsed v1 | Parsed v2 |
+|---|---|---|
+| `grep "1.37"` | 0 lines | line 688 `Feature state: v1.37 stable`, under `### Pod readiness to start containers` (line 686) |
+| `grep "If a node dies"` | 0 lines (`If a  dies`) | lines 19 and 143 |
+
+### Chunker v1 (MAX_WORDS 220, OVERLAP 40)
+
+| Scope | Pages | Chunks | Median words | Max words |
+|---|---|---|---|---|
+| `concepts/workloads/pods` | 17 | 269 | 137 | 375 (`dynamic-containers.md#8`, a bullet list with no blank lines) || whole corpus | 489 | 5,808 | 111 | 643 |
+
+- 28 pages give 0 chunks, all `_index.md` (front matter only, no body). 461 pages are in the index.
+- 599 chunks (10%) are over 220 words: paragraphs and lists with no blank line are never split.
+- 553 chunks carry `acl: ["admin"]`, from 43 of the 44 admin docs (`tasks/tls/_index.md` is empty).
+
+### Chunker v2: heading path and highlight fixes
+
+| Version | Chunks | Median | Max | Chunks with a code comment as heading |
+|---|---|---|---|---|
+| v1 | 5,808 | 111 | 643 | 27 |
+| v2 (`(level, name)` path, `highlight` → fence) | 5,804 | 108 | 641 | 0 |
+
+- Paths checked against `grep "^#"`: `Reserve Compute Resources … > Node Allocatable > System Reserved`, no `prerequisites >` parent.
+- Same seed showed different chunks: the list shrank by 4, so position-based sampling picks others. To track the very same chunks, save their ids.
+
+### Parser v3: skew versions and images
+
+- `skew currentVersion|latestVersion` → `1.38`: `topology-manager.md` now has 4 lines with `In Kubernetes 1.38` (predicted 3; the raw grep was cut by `head -3`). 151 tags corpus-wide.
+- Images: 22 `![alt](src)` in 15 files left a stray `!` before the alt text.
+- `whatsnext` cut: 5,804 → 5,475 chunks (−329, exactly the whatsnext chunks), median 114, max 641; `grep -c "> whatsnext"` = 0.
+- Left as is: 53 chunks contain `{{`, all Go templates inside code (`kubectl … --template='{{…}}'`), real content. Code blocks are flattened to one line by `" ".join`.
+
+### Embeddings: bge-small-en-v1.5, 512-token limit
+
+- 5,475 chunks embedded in 39 s on the Mac GPU (MPS), 86 batches of 64; `vectors.npy` (5475, 384) float32. No API cost.
+- `cut_short`: **224 of 5,475 (4.1%) over 512 tokens**. 184 of them contain code fences; 185 have ≤240 words (inside the word budget, over the token budget).
+- Largest: `concepts/security/pod-security-standards.md#3`, 641 words, 4,879 tokens (a table, 7.6 tokens per word): the model sees ~10% of it.
+
+| MAX_WORDS / OVERLAP | Chunks | Over 512 tokens | Largest (tokens) |
+|---|---|---|---|
+| 220 / 40 | 5,475 | 224 (4.1%) | 4,879 |
+| 180 / 30 | 6,021 | 129 (2.1%) | 4,862 |
+| 280 / 30 (a typo for 180) | 4,945 | 363 (7.3%) | — |
+
+- Smaller word budgets halve the problem but cannot reach zero: the rest are single code blocks and tables `pack()` never splits. Real fix: budget in tokens and split oversized paragraphs. Deferred until recall@5 (Day 21) shows whether the cut chunks cost answers.
+- The 280 run was a typo, caught because both numbers moved the wrong way against the written prediction (fewer chunks, more cut).
+- Re-run with 180/30 (saved): 6,021 chunks, 129 over 512 tokens, vectors (6021, 384). Matches the measurement.
+
+### First search: nearest 3 chunks (`warmups/nearest.py`)
+
+| Question (no shared key words) | Rank 1 | Where the answer is |
+|---|---|---|
+| "My container keeps restarting and the wait between restarts gets longer each time. Why?" | 0.747 `init-containers.md#16` (restart reasons, not the answer) | rank 2, `pod-lifecycle.md#23`: "backoff delay (10s, 20s, 40s, …), capped at 300 seconds" |
+| "How long does Kubernetes wait before it force-kills a container when I delete a pod?" | 0.862 `pod-termination.md#8`: "graceful within 30 seconds" | ranks 1 and 2 |
+| "Which Kubernetes version made the PodReadyToStartContainers condition stable?" (Day 15) | 0.825 `pod-condition.md#5` (no version) | rank 3, 0.790 `pod-lifecycle.md#40`: "Feature state: v1.37 stable" |
+
+- Docs say "grace period", "backoff"; the questions say "force-kill", "wait gets longer". Matched by meaning.
+- Version question: the page about the condition ranks first; the answer is on another page. Top 1 would give "I don't know" (as on Day 15); top 3 includes v1.37.
+- Corpus gap: `pod-condition.md` writes `{{< feature-state feature_gate_name="PodReadyToStartContainersCondition" >}}`; the site looks the version up in `reference/…/feature-gates/`, which the corpus excludes. 238 of ~397 feature-state tags use `feature_gate_name` (no version in our text), ~138 `for_k8s_version`, 21 `state=`. Possible fix: a gate → version table from the feature-gate files. Decide after the Day 21 eval.
+
+### A retrieval miss: same question, different words
+
+Target: `node-pressure-eviction.md`, section "Pod selection for kubelet eviction".
+
+| Question | Target rank | Top 3 |
+|---|---|---|
+| "My node ran out of memory and Kubernetes killed my pod. Why that one?" | 420 | `assign-memory-resource.md#7`, `#6` (container over its own limit), `manage-resources-containers.md#42` |
+| "When a node runs low on memory, which pods does the kubelet evict first?" | 5 | `node-pressure-eviction.md#34`, `#0`, `reserve-compute-resources.md#11` |
+
+- Docs say "evict"; the user says "killed". "Killed" pulls the container-OOM pages. Embeddings narrow the vocabulary gap but do not close it. Day 18 (BM25 + RRF) and the Day 21 eval follow up.
+- Side finding: 502 chunks contain HTML-like tags (code 380, li 368, td 316, tr 159, p 142, br 54, …); `node-pressure-eviction.md#0` starts with `</br>`. Some are real (`<none>` in kubectl output, `<<EOF`). HTML tables explain the 4,879-token chunk. Not fixed yet.
+
+### Wrong on purpose: question embedded with another model
+
+| Question model | Top 3 | Scores |
+|---|---|---|
+| bge-small-en-v1.5 (same as chunks) | `pod-termination.md#8`, `#4`, `force-delete-stateful-set-pod.md#4` | 0.862, 0.833, 0.828 |
+| all-MiniLM-L6-v2 | `pod-lifecycle.md#55`, `updating-configuration-via-a-configmap.md#10`, `job.md#47` | 0.202, 0.192, 0.189 |
+
+- Both models output 384 numbers, so `(6021, 384) @ (384,)` runs with no error. Results are unrelated pages. The only visible sign is scores around 0.2 instead of 0.8.
+
